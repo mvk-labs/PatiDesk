@@ -93,7 +93,9 @@ class MainActivity : ComponentActivity() {
                 onToggleOverlay = { start -> handleToggleOverlay(start) },
                 onSendAction = { action -> sendOverlayAction(action) },
                 onOpenOverlayPerm = { openOverlayPermission() },
-                onOpenNotifSettings = { openNotifSettings() }
+                onOpenNotifSettings = { openNotifSettings() },
+                onOpenA11ySettings = { openA11ySettings() },
+                onOpenAppInfo = { openAppInfo() }
             )
         }
     }
@@ -103,7 +105,7 @@ class MainActivity : ComponentActivity() {
             stopService(Intent(this, CatOverlayService::class.java))
             return
         }
-        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+        if (!hasOverlayPerm(this) && !isA11yServiceEnabled(this)) {
             openOverlayPermission()
             return
         }
@@ -121,6 +123,18 @@ class MainActivity : ComponentActivity() {
     private fun openOverlayPermission() {
         try {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: Throwable) {}
+    }
+
+    private fun openA11ySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Throwable) {}
+    }
+
+    private fun openAppInfo() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         } catch (_: Throwable) {}
     }
 
@@ -143,16 +157,30 @@ private fun hasNotifPerm(ctx: Context): Boolean =
     Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+private fun isA11yServiceEnabled(ctx: Context): Boolean {
+    if (PatiAccessibilityService.isActive.value) return true
+    val enabled = Settings.Secure.getString(
+        ctx.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+    val full = "${ctx.packageName}/${PatiAccessibilityService::class.java.name}"
+    val short = "${ctx.packageName}/.PatiAccessibilityService"
+    return enabled.split(':').any { it.equals(full, true) || it.equals(short, true) }
+}
+
 @Composable
 private fun PatiDeskTabletApp(
     onToggleOverlay: (Boolean) -> Unit,
     onSendAction: (String) -> Unit,
     onOpenOverlayPerm: () -> Unit,
-    onOpenNotifSettings: () -> Unit
+    onOpenNotifSettings: () -> Unit,
+    onOpenA11ySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit
 ) {
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val cfg by PatiStore.config.collectAsState()
+    val a11yLive by PatiAccessibilityService.isActive.collectAsState()
     val pal = paletteFor(cfg.theme)
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Kediler, 1=Davranış, 2=Dekorlar, 3=Sistem
@@ -161,6 +189,7 @@ private fun PatiDeskTabletApp(
     var animTime by remember { mutableFloatStateOf(0f) }
     var overlayGranted by remember { mutableStateOf(hasOverlayPerm(ctx)) }
     var notifGranted by remember { mutableStateOf(hasNotifPerm(ctx)) }
+    var a11ySettingOn by remember { mutableStateOf(isA11yServiceEnabled(ctx)) }
     val paneScroll = rememberScrollState()
 
     LaunchedEffect(selectedTab) {
@@ -186,6 +215,7 @@ private fun PatiDeskTabletApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 overlayGranted = hasOverlayPerm(ctx)
                 notifGranted = hasNotifPerm(ctx)
+                a11ySettingOn = isA11yServiceEnabled(ctx)
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -210,7 +240,7 @@ private fun PatiDeskTabletApp(
             onToggleOverlay(false)
             return
         }
-        if (!hasOverlayPerm(ctx)) {
+        if (!hasOverlayPerm(ctx) && !isA11yServiceEnabled(ctx)) {
             onOpenOverlayPerm()
             return
         }
@@ -331,8 +361,11 @@ private fun PatiDeskTabletApp(
                             TabContent(
                                 tab = selectedTab, ctx = ctx, cfg = cfg, pal = pal, time = animTime,
                                 overlayGranted = overlayGranted, notifGranted = notifGranted,
+                                a11yLive = a11yLive, a11ySettingOn = a11ySettingOn,
                                 onOpenOverlayPerm = onOpenOverlayPerm,
                                 onOpenNotifSettings = onOpenNotifSettings,
+                                onOpenA11ySettings = onOpenA11ySettings,
+                                onOpenAppInfo = onOpenAppInfo,
                                 onSendAction = onSendAction
                             )
                         }
@@ -351,8 +384,11 @@ private fun PatiDeskTabletApp(
                         TabContent(
                             tab = selectedTab, ctx = ctx, cfg = cfg, pal = pal, time = animTime,
                             overlayGranted = overlayGranted, notifGranted = notifGranted,
+                            a11yLive = a11yLive, a11ySettingOn = a11ySettingOn,
                             onOpenOverlayPerm = onOpenOverlayPerm,
                             onOpenNotifSettings = onOpenNotifSettings,
+                            onOpenA11ySettings = onOpenA11ySettings,
+                            onOpenAppInfo = onOpenAppInfo,
                             onSendAction = onSendAction
                         )
                     }
@@ -430,15 +466,22 @@ private fun TabContent(
     time: Float,
     overlayGranted: Boolean,
     notifGranted: Boolean,
+    a11yLive: Boolean,
+    a11ySettingOn: Boolean,
     onOpenOverlayPerm: () -> Unit,
     onOpenNotifSettings: () -> Unit,
+    onOpenA11ySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     onSendAction: (String) -> Unit
 ) {
     when (tab) {
-        0 -> CatsTab(ctx, cfg, pal, time)
+        0 -> CatsTab(ctx, cfg, pal, time, a11yLive, onOpenA11ySettings, onOpenAppInfo)
         1 -> BehaviorTab(ctx, cfg, pal)
         2 -> DecorTab(ctx, cfg, pal, time, onSendAction)
-        else -> SystemTab(ctx, cfg, pal, overlayGranted, notifGranted, onOpenOverlayPerm, onOpenNotifSettings)
+        else -> SystemTab(
+            ctx, cfg, pal, overlayGranted, notifGranted, a11yLive, a11ySettingOn,
+            onOpenOverlayPerm, onOpenNotifSettings, onOpenA11ySettings, onOpenAppInfo
+        )
     }
 }
 
@@ -518,7 +561,15 @@ private fun PreviewPane(
 }
 
 @Composable
-private fun CatsTab(ctx: Context, cfg: PatiConfig, pal: PatiPalette, time: Float) {
+private fun CatsTab(
+    ctx: Context,
+    cfg: PatiConfig,
+    pal: PatiPalette,
+    time: Float,
+    a11yLive: Boolean,
+    onOpenA11ySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit
+) {
     val editIdx = cfg.editingCatIdx.coerceIn(0, 2)
     val cat = cfg.activeCat
 
@@ -647,6 +698,50 @@ private fun CatsTab(ctx: Context, cfg: PatiConfig, pal: PatiPalette, time: Float
             if (cfg.opacityPct < 100) {
                 SmallPillButton("%100", pal.accent, pal.accentText) {
                     PatiStore.update(ctx) { it.copy(opacityPct = 100) }
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            Spacer(Modifier.height(4.dp))
+            if (a11yLive) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(pal.accent2.copy(alpha = 0.16f))
+                        .border(1.dp, pal.accent2.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tam Net Mod aktif (%80 sınırı kapalı)", color = pal.accent2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("%100", color = pal.accent2, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(pal.accent.copy(alpha = 0.12f))
+                        .border(1.dp, pal.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "Samsung / Android 12+ %80 Opaklık Sınırı",
+                        color = pal.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "One UI, normal katmanda kedileri en fazla %80 opak çizer. Ekran okuma kapalıdır; sadece kedileri tam %100 net yapmak için Tam Net Mod'u açın.",
+                        color = pal.textMain,
+                        fontSize = 11.sp
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallPillButton("Erişilebilirlik Aç", pal.accent, pal.accentText, Modifier.weight(1f), onOpenA11ySettings)
+                        SmallPillButton("Kısıtlanan Ayar", pal.bgControl, pal.textMain, Modifier.weight(1f), onOpenAppInfo)
+                    }
                 }
             }
         }
@@ -882,8 +977,12 @@ private fun SystemTab(
     pal: PatiPalette,
     overlayGranted: Boolean,
     notifGranted: Boolean,
+    a11yLive: Boolean,
+    a11ySettingOn: Boolean,
     onOpenOverlayPerm: () -> Unit,
-    onOpenNotifSettings: () -> Unit
+    onOpenNotifSettings: () -> Unit,
+    onOpenA11ySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit
 ) {
     CardBox("RENK TEMALARI (3 RENK UYUMU)", pal) {
         val themes = AppColorTheme.entries
@@ -975,11 +1074,39 @@ private fun SystemTab(
             pal = pal,
             onClick = onOpenNotifSettings
         )
+        PermissionRow(
+            label = "Tam Net Mod (One UI / %100 Opaklık)",
+            granted = a11yLive,
+            pal = pal,
+            statusOverride = when {
+                a11yLive -> "Aktif"
+                a11ySettingOn -> "Bağlanıyor"
+                else -> "Aç"
+            },
+            onClick = onOpenA11ySettings
+        )
+        if (Build.VERSION.SDK_INT >= 31 && !a11yLive) {
+            Text(
+                "Erişilebilirlik anahtarı kilitliyse buraya dokun: Uygulama Bilgisi → sağ üst ⋮ → Kısıtlanan ayarlara izin ver",
+                color = pal.textMuted,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenAppInfo() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
     }
 }
 
 @Composable
-private fun PermissionRow(label: String, granted: Boolean, pal: PatiPalette, onClick: () -> Unit) {
+private fun PermissionRow(
+    label: String,
+    granted: Boolean,
+    pal: PatiPalette,
+    statusOverride: String? = null,
+    onClick: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -993,7 +1120,7 @@ private fun PermissionRow(label: String, granted: Boolean, pal: PatiPalette, onC
     ) {
         Text(label, color = pal.textMain, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            if (granted) "Verildi" else "Ayarla",
+            statusOverride ?: if (granted) "Verildi" else "Ayarla",
             color = if (granted) pal.accent2 else pal.accent,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold

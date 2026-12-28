@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
@@ -57,12 +58,15 @@ class CatOverlayService : Service() {
         const val ACTION_YARN = "com.patidesk.app.THROW_YARN"
         const val ACTION_RESET_PROPS = "com.patidesk.app.RESET_PROPS"
         const val ACTION_SYNC_CONFIG = "com.patidesk.app.SYNC_CONFIG"
+        const val ACTION_REFRESH_LAYER = "com.patidesk.app.REFRESH_LAYER"
         private const val CH_ID = "patidesk_overlay"
         private const val NOTIF_ID = 1001
         private const val HITBOX_SYNC_MS = 140L
     }
 
     private lateinit var wm: WindowManager
+    private var activeWm: WindowManager? = null
+    private var usingA11yLayer = false
     private val handler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()
     private var screenOn = true
@@ -162,7 +166,7 @@ class CatOverlayService : Service() {
             lastHitSyncMs = now
             lastHitX = wantX; lastHitY = wantY; lastHitW = wantW; lastHitH = wantH
             hitLp.x = wantX; hitLp.y = wantY; hitLp.width = wantW; hitLp.height = wantH
-            try { wm.updateViewLayout(hitView, hitLp) } catch (_: Throwable) {}
+            try { activeWm?.updateViewLayout(hitView, hitLp) } catch (_: Throwable) {}
         }
 
         fun spawnParticles(kind: Int, count: Int) {
@@ -223,7 +227,7 @@ class CatOverlayService : Service() {
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
             }
-            try { wm.updateViewLayout(hitView, hitLp) } catch (_: Throwable) {}
+            try { activeWm?.updateViewLayout(hitView, hitLp) } catch (_: Throwable) {}
         }
     }
 
@@ -363,9 +367,30 @@ class CatOverlayService : Service() {
         }
     }
 
-    private fun overlayWindowType(): Int =
-        if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+    private fun hasStandardOverlayPerm(): Boolean =
+        Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
+
+    private fun canDrawNow(): Boolean =
+        hasStandardOverlayPerm() || PatiAccessibilityService.instance != null
+
+    private fun resolveLayerTarget(): Pair<WindowManager, Boolean> {
+        val a11y = PatiAccessibilityService.instance
+        if (a11y != null) {
+            return (a11y.getSystemService(WINDOW_SERVICE) as WindowManager) to true
+        }
+        return wm to false
+    }
+
+    private fun windowTypeFor(useA11y: Boolean): Int = when {
+        useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        Build.VERSION.SDK_INT >= 26 -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+    }
+
+    private fun safeRemove(targetWm: WindowManager?, view: View?) {
+        if (targetWm == null || view == null) return
+        try { targetWm.removeView(view) } catch (_: Throwable) {}
+    }
 
     private fun floorY(): Float = screenH - 58f * resources.displayMetrics.density
 
@@ -377,12 +402,15 @@ class CatOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         PatiStore.load(this)
-        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+        if (!canDrawNow()) {
             stopSelf()
             return
         }
 
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val (targetWm, useA11y) = resolveLayerTarget()
+        activeWm = targetWm
+        usingA11yLayer = useA11y
         updateScreenBounds()
         createChannel()
         if (Build.VERSION.SDK_INT >= 34) {
@@ -409,9 +437,13 @@ class CatOverlayService : Service() {
     }
 
     private fun createSceneLayer() {
-        val sv = SceneOverlayView(this)
+        val targetWm = activeWm ?: wm
+        val sv = SceneOverlayView(this).apply {
+            fitsSystemWindows = false
+            alpha = PatiStore.config.value.opacityPct / 100f
+        }
         val slp = WindowManager.LayoutParams(
-            screenW, screenH, overlayWindowType(),
+            screenW, screenH, windowTypeFor(usingA11yLayer),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -420,16 +452,103 @@ class CatOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 0; y = 0
+            alpha = 1.0f
             if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         try {
-            wm.addView(sv, slp)
+            targetWm.addView(sv, slp)
             sceneView = sv
             sceneLp = slp
+            lastSceneAlpha = sv.alpha
             sv.post { sv.getLocationOnScreen(sceneLoc) }
+            Log.i("PatiDesk.Overlay", "Scene added type=${slp.type} a11y=$usingA11yLayer")
+        } catch (t: Throwable) {
+            Log.e("PatiDesk.Overlay", "Scene addView failed type=${slp.type} a11y=$usingA11yLayer: ${t.javaClass.simpleName}: ${t.message}")
+            if (usingA11yLayer && hasStandardOverlayPerm()) {
+                usingA11yLayer = false
+                activeWm = wm
+                slp.type = windowTypeFor(false)
+                try {
+                    wm.addView(sv, slp)
+                    sceneView = sv
+                    sceneLp = slp
+                    lastSceneAlpha = sv.alpha
+                    sv.post { sv.getLocationOnScreen(sceneLoc) }
+                    Log.i("PatiDesk.Overlay", "Scene fallback added type=${slp.type}")
+                } catch (t2: Throwable) {
+                    Log.e("PatiDesk.Overlay", "Scene fallback failed: ${t2.javaClass.simpleName}: ${t2.message}")
+                }
+            }
+        }
+    }
+
+    private fun makeOverlayLp(w: Int, h: Int, useA11y: Boolean, flags: Int, x: Int, y: Int): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(w, h, windowTypeFor(useA11y), flags, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+            alpha = 1.0f
+            token = null
+        }
+
+    private fun rebindOverlayLayer() {
+        if (!running) return
+        val (nextWm, nextUseA11y) = resolveLayerTarget()
+        val a11yHash = PatiAccessibilityService.instance?.hashCode() ?: 0
+        Log.i("PatiDesk.Overlay", "rebindOverlayLayer curA11y=$usingA11yLayer -> nextA11y=$nextUseA11y sameWm=${nextWm === activeWm} a11yHash=$a11yHash")
+        if (nextUseA11y == usingA11yLayer && nextWm === activeWm) return
+
+        val oldWm = activeWm
+        cats.forEach { safeRemove(oldWm, it.hitView) }
+        props.values.forEach { safeRemove(oldWm, it.hitView) }
+        safeRemove(oldWm, sceneView)
+        sceneView = null
+        sceneLp = null
+
+        if (!nextUseA11y && !hasStandardOverlayPerm()) {
+            stopSelf()
+            return
+        }
+
+        activeWm = nextWm
+        usingA11yLayer = nextUseA11y
+        lastSceneAlpha = -1f
+        createSceneLayer()
+
+        val cfg = PatiStore.config.value
+        val activeUseA11y = usingA11yLayer
+        var okProps = 0
+        var okCats = 0
+        props.values.forEach { pe ->
+            val lp = makeOverlayLp(pe.hitLp.width, pe.hitLp.height, activeUseA11y, pe.hitLp.flags, pe.hitLp.x, pe.hitLp.y)
+            pe.hitLp = lp
+            try {
+                activeWm?.addView(pe.hitView, lp)
+                okProps++
+            } catch (t: Throwable) {
+                Log.e("PatiDesk.Overlay", "Prop rebind failed ${pe.sim.kind}: ${t.javaClass.simpleName}: ${t.message}")
+            }
+            pe.syncHitbox(cfg, force = true)
+        }
+        cats.forEach { c ->
+            val lp = makeOverlayLp(c.hitLp.width, c.hitLp.height, activeUseA11y, c.hitLp.flags, c.hitLp.x, c.hitLp.y)
+            c.hitLp = lp
+            try {
+                activeWm?.addView(c.hitView, lp)
+                okCats++
+            } catch (t: Throwable) {
+                Log.e("PatiDesk.Overlay", "Cat rebind failed idx=${c.idx}: ${t.javaClass.simpleName}: ${t.message}")
+            }
+            c.syncHitbox(cfg, force = true)
+        }
+        Log.i("PatiDesk.Overlay", "rebind complete a11y=$activeUseA11y type=${windowTypeFor(activeUseA11y)} props=$okProps cats=$okCats")
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification())
         } catch (_: Throwable) {}
+        requestImmediateVsync()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -514,6 +633,9 @@ class CatOverlayService : Service() {
                 lastConfigSig = cfg.hashCode()
                 requestImmediateVsync()
             }
+            ACTION_REFRESH_LAYER -> {
+                rebindOverlayLayer()
+            }
         }
         return START_STICKY
     }
@@ -525,7 +647,7 @@ class CatOverlayService : Service() {
             lp.width = screenW
             lp.height = screenH
             sceneView?.let { sv ->
-                try { wm.updateViewLayout(sv, lp) } catch (_: Throwable) {}
+                try { activeWm?.updateViewLayout(sv, lp) } catch (_: Throwable) {}
                 sv.post { sv.getLocationOnScreen(sceneLoc) }
             }
         }
@@ -558,7 +680,7 @@ class CatOverlayService : Service() {
     }
 
     private fun syncOverlays(cfg: PatiConfig) {
-        if (!Settings.canDrawOverlays(this)) return
+        if (!canDrawNow()) return
 
         if (resolvedSeason(cfg) == SeasonTheme.OFF) {
             seasonParticles.clear()
@@ -571,7 +693,7 @@ class CatOverlayService : Service() {
             if (want && existing == null) {
                 addPropHitbox(kind, cfg)
             } else if (!want && existing != null) {
-                try { wm.removeView(existing.hitView) } catch (_: Throwable) {}
+                safeRemove(activeWm, existing.hitView)
                 props.remove(kind)
             } else {
                 existing?.syncHitbox(cfg, force = true)
@@ -583,7 +705,7 @@ class CatOverlayService : Service() {
         while (cats.size > wantCats) {
             val removed = cats.removeAt(cats.lastIndex)
             removed.pendingTapRunnable?.let { handler.removeCallbacks(it) }
-            try { wm.removeView(removed.hitView) } catch (_: Throwable) {}
+            safeRemove(activeWm, removed.hitView)
         }
         while (cats.size < wantCats) {
             addCatHitbox(cats.size, cfg)
@@ -620,15 +742,12 @@ class CatOverlayService : Service() {
 
         // Transparent touch-only proxy view — ZERO drawing, ZERO jitter!
         cat.hitView = View(this).apply { setBackgroundColor(Color.TRANSPARENT) }
-        cat.hitLp = WindowManager.LayoutParams(
-            w, h, overlayWindowType(),
+        cat.hitLp = makeOverlayLp(
+            w, h, usingA11yLayer,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (cat.x - w * 0.5f - sceneLoc[0]).toInt()
-            y = (cat.y - h * 0.78f - sceneLoc[1]).toInt()
-        }
+            (cat.x - w * 0.5f - sceneLoc[0]).toInt(),
+            (cat.y - h * 0.78f - sceneLoc[1]).toInt()
+        )
 
         var downRawX = 0f; var downRawY = 0f
         var startX = 0f; var startY = 0f
@@ -718,7 +837,7 @@ class CatOverlayService : Service() {
         }
 
         try {
-            wm.addView(cat.hitView, cat.hitLp)
+            activeWm?.addView(cat.hitView, cat.hitLp)
             cats.add(cat)
             cat.syncHitbox(cfg, force = true)
         } catch (_: Throwable) {}
@@ -737,15 +856,12 @@ class CatOverlayService : Service() {
         val h = (56f * s).toInt().coerceIn(56, screenH)
 
         pe.hitView = View(this).apply { setBackgroundColor(Color.TRANSPARENT) }
-        pe.hitLp = WindowManager.LayoutParams(
-            w, h, overlayWindowType(),
+        pe.hitLp = makeOverlayLp(
+            w, h, usingA11yLayer,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (pe.sim.x - w * 0.5f - sceneLoc[0]).toInt()
-            y = (pe.sim.y - h * 0.85f - sceneLoc[1]).toInt()
-        }
+            (pe.sim.x - w * 0.5f - sceneLoc[0]).toInt(),
+            (pe.sim.y - h * 0.85f - sceneLoc[1]).toInt()
+        )
 
         var downRawX = 0f; var downRawY = 0f
         var startX = 0f; var startY = 0f
@@ -805,7 +921,7 @@ class CatOverlayService : Service() {
         }
 
         try {
-            wm.addView(pe.hitView, pe.hitLp)
+            activeWm?.addView(pe.hitView, pe.hitLp)
             props[kind] = pe
             pe.syncHitbox(cfg, force = true)
         } catch (_: Throwable) {}
@@ -1136,7 +1252,10 @@ class CatOverlayService : Service() {
         return Notification.Builder(this, CH_ID)
             .setSmallIcon(R.drawable.ic_stat_cat)
             .setContentTitle("PatiDesk aktif")
-            .setContentText("Kediler ekran üzerinde · Pürüzsüz VSync")
+            .setContentText(
+                if (usingA11yLayer) "Kediler ekran üzerinde · Tam Net (%100)"
+                else "Kediler ekran üzerinde · Pürüzsüz VSync"
+            )
             .setContentIntent(openPi)
             .addAction(Notification.Action.Builder(null, "Yumak At", yarnPi).build())
             .addAction(Notification.Action.Builder(null, "Durdur", stopPi).build())
@@ -1151,16 +1270,17 @@ class CatOverlayService : Service() {
         try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         cats.forEach { c ->
             c.pendingTapRunnable?.let { handler.removeCallbacks(it) }
-            try { wm.removeView(c.hitView) } catch (_: Throwable) {}
+            safeRemove(activeWm, c.hitView)
         }
         cats.clear()
         props.values.forEach { pe ->
-            try { wm.removeView(pe.hitView) } catch (_: Throwable) {}
+            safeRemove(activeWm, pe.hitView)
         }
         props.clear()
-        sceneView?.let { try { wm.removeView(it) } catch (_: Throwable) {} }
+        safeRemove(activeWm, sceneView)
         sceneView = null
         sceneLp = null
+        activeWm = null
         super.onDestroy()
     }
 

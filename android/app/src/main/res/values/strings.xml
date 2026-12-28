@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">PatiDesk</string>
+    <string name="a11y_service_description" formatted="false">PatiDesk kedilerini Android 12+ / Samsung One UI %80 saydamlık sınırı olmadan tam %100 net göstermek için kullanılır. Ekran içeriği okunmaz, tuşlar veya dokunmalar izlenmez.</string>
 </resources>
