@@ -1,0 +1,28 @@
+# Build outputs
+windows/bin/
+windows/obj/
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/build/
+android/app/build/
+android/captures/
+android/.cxx/
+android/local.properties
+
+# Binaries & signing secrets
+*.apk
+*.aab
+*.exe
+*.dll
+*.pdb
+*.jks
+*.keystore
+
+# Logs & OS junk
+*.log
+*.tmp
+*.user
+*.iml
+.DS_Store
+Thumbs.db
