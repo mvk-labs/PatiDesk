@@ -312,7 +312,7 @@ public sealed class PatiSettings
             ? $"{index + 1}. Ekran (Ana)"
             : $"{index + 1}. Ekran";
 
-    public bool SoundEnabled { get; set; } = false;
+    public bool SoundEnabled { get; set; } = true;
     public int SoundVolumePercent { get; set; } = 40;
     public CatSoundPack SoundPack { get; set; } = CatSoundPack.Mixed;
     public bool AmbientCatSounds { get; set; } = true;
