@@ -1,9 +1,21 @@
 package com.patidesk.app
 
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+data class OverlayDiag(
+    val running: Boolean = false,
+    val actualLayerType: Int = 0,
+    val bubbleMode: Boolean = false,
+    val catNotTouchable: Boolean = true,
+    val viewAlpha: Float = 1f,
+    val lpAlpha: Float = 1f,
+    val maxObscuring: Float = 1f,
+    val lastError: String = ""
+)
 
 enum class CatBreed(val label: String) {
     ORANGE_TABBY("Turuncu Tekir"),
@@ -113,6 +125,7 @@ data class PatiConfig(
     val soundPack: CatSoundPack = CatSoundPack.MIXED,
     val theme: AppColorTheme = AppColorTheme.LAVENDER,
     val batterySaverFps: Boolean = true,
+    val opaqueBubbleMode: Boolean = Build.VERSION.SDK_INT >= 31,
     val overlayRunning: Boolean = false
 ) {
     val activeCat: CatProfile
@@ -220,6 +233,12 @@ object PatiStore {
     private const val PREF = "patidesk_prefs"
     private val _config = MutableStateFlow(PatiConfig())
     val config: StateFlow<PatiConfig> = _config.asStateFlow()
+    private val _diag = MutableStateFlow(OverlayDiag())
+    val diag: StateFlow<OverlayDiag> = _diag.asStateFlow()
+
+    fun setDiag(d: OverlayDiag) {
+        _diag.value = d
+    }
 
     @Volatile private var loaded = false
 
@@ -284,6 +303,7 @@ object PatiStore {
             soundPack = CatSoundPack.entries.getOrElse(sp.getInt("soundPack", 0)) { CatSoundPack.MIXED },
             theme = AppColorTheme.entries.getOrElse(sp.getInt("theme", 0)) { AppColorTheme.LAVENDER },
             batterySaverFps = sp.getBoolean("batterySaverFps", true),
+            opaqueBubbleMode = sp.getBoolean("opaqueBubbleMode", Build.VERSION.SDK_INT >= 31),
             overlayRunning = false
         ).normalized()
         _config.value = c
@@ -331,6 +351,7 @@ object PatiStore {
             .putInt("soundPack", next.soundPack.ordinal)
             .putInt("theme", next.theme.ordinal)
             .putBoolean("batterySaverFps", next.batterySaverFps)
+            .putBoolean("opaqueBubbleMode", next.opaqueBubbleMode)
             .apply()
     }
 

@@ -238,7 +238,7 @@ object CatCanvasRenderer {
         c.restore()
 
         if (inp.showDreamBubble && inp.pose == CatPose.SLEEP && (inp.spotAlpha > 0.25f || inp.showCushion)) {
-            drawDreamBubble(c, anchorX, anchorY, s, inp.facing, inp.time, max(inp.spotAlpha, 0.88f), inp.spotThemeIdx)
+            drawDreamBubble(c, anchorX, anchorY, s, inp.facing, inp.time, if (inp.showCushion) 1f else max(inp.spotAlpha, 0.96f), inp.spotThemeIdx)
         }
 
         if (inp.particles.isNotEmpty()) {

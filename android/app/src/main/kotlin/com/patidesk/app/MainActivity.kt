@@ -180,6 +180,7 @@ private fun PatiDeskTabletApp(
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val cfg by PatiStore.config.collectAsState()
+    val diag by PatiStore.diag.collectAsState()
     val a11yLive by PatiAccessibilityService.isActive.collectAsState()
     val pal = paletteFor(cfg.theme)
 
@@ -359,7 +360,7 @@ private fun PatiDeskTabletApp(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             TabContent(
-                                tab = selectedTab, ctx = ctx, cfg = cfg, pal = pal, time = animTime,
+                                tab = selectedTab, ctx = ctx, cfg = cfg, diag = diag, pal = pal, time = animTime,
                                 overlayGranted = overlayGranted, notifGranted = notifGranted,
                                 a11yLive = a11yLive, a11ySettingOn = a11ySettingOn,
                                 onOpenOverlayPerm = onOpenOverlayPerm,
@@ -382,7 +383,7 @@ private fun PatiDeskTabletApp(
                             onSwitchPose = { previewPose = nextPreviewPose(previewPose) }
                         )
                         TabContent(
-                            tab = selectedTab, ctx = ctx, cfg = cfg, pal = pal, time = animTime,
+                            tab = selectedTab, ctx = ctx, cfg = cfg, diag = diag, pal = pal, time = animTime,
                             overlayGranted = overlayGranted, notifGranted = notifGranted,
                             a11yLive = a11yLive, a11ySettingOn = a11ySettingOn,
                             onOpenOverlayPerm = onOpenOverlayPerm,
@@ -462,6 +463,7 @@ private fun TabContent(
     tab: Int,
     ctx: Context,
     cfg: PatiConfig,
+    diag: OverlayDiag,
     pal: PatiPalette,
     time: Float,
     overlayGranted: Boolean,
@@ -475,11 +477,11 @@ private fun TabContent(
     onSendAction: (String) -> Unit
 ) {
     when (tab) {
-        0 -> CatsTab(ctx, cfg, pal, time, a11yLive, onOpenA11ySettings, onOpenAppInfo)
+        0 -> CatsTab(ctx, cfg, diag, pal, time, a11yLive, onOpenA11ySettings, onOpenAppInfo)
         1 -> BehaviorTab(ctx, cfg, pal)
         2 -> DecorTab(ctx, cfg, pal, time, onSendAction)
         else -> SystemTab(
-            ctx, cfg, pal, overlayGranted, notifGranted, a11yLive, a11ySettingOn,
+            ctx, cfg, diag, pal, overlayGranted, notifGranted, a11yLive, a11ySettingOn,
             onOpenOverlayPerm, onOpenNotifSettings, onOpenA11ySettings, onOpenAppInfo
         )
     }
@@ -564,6 +566,7 @@ private fun PreviewPane(
 private fun CatsTab(
     ctx: Context,
     cfg: PatiConfig,
+    diag: OverlayDiag,
     pal: PatiPalette,
     time: Float,
     a11yLive: Boolean,
@@ -701,7 +704,11 @@ private fun CatsTab(
                 }
             }
         }
-        if (Build.VERSION.SDK_INT >= 31) {
+        ToggleTile("Tam Opak Pencere (One UI %80 Sınırını Aş)", cfg.opaqueBubbleMode, pal, Modifier.fillMaxWidth()) { v ->
+            PatiStore.update(ctx) { it.copy(opaqueBubbleMode = v) }
+        }
+        DiagLine(diag, cfg, pal)
+        if (Build.VERSION.SDK_INT >= 31 && !cfg.opaqueBubbleMode) {
             Spacer(Modifier.height(4.dp))
             if (a11yLive) {
                 Row(
@@ -974,6 +981,7 @@ private fun PropPreviewCard(
 private fun SystemTab(
     ctx: Context,
     cfg: PatiConfig,
+    diag: OverlayDiag,
     pal: PatiPalette,
     overlayGranted: Boolean,
     notifGranted: Boolean,
@@ -1074,18 +1082,25 @@ private fun SystemTab(
             pal = pal,
             onClick = onOpenNotifSettings
         )
+        val realA11yBound = diag.running && diag.actualLayerType == android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         PermissionRow(
-            label = "Tam Net Mod (One UI / %100 Opaklık)",
-            granted = a11yLive,
+            label = "Tam Net Mod (Erişilebilirlik Katmanı)",
+            granted = realA11yBound || (a11yLive && !diag.running),
             pal = pal,
             statusOverride = when {
-                a11yLive -> "Aktif"
+                realA11yBound -> "Aktif (2032)"
+                diag.running && a11yLive -> "Düştü (${diag.actualLayerType})"
+                a11yLive -> "Hazır"
                 a11ySettingOn -> "Bağlanıyor"
                 else -> "Aç"
             },
             onClick = onOpenA11ySettings
         )
-        if (Build.VERSION.SDK_INT >= 31 && !a11yLive) {
+        ToggleTile("Tam Opak Pencere (Erişilebilirliksiz %100)", cfg.opaqueBubbleMode, pal, Modifier.fillMaxWidth()) { v ->
+            PatiStore.update(ctx) { it.copy(opaqueBubbleMode = v) }
+        }
+        DiagLine(diag, cfg, pal)
+        if (Build.VERSION.SDK_INT >= 31 && !a11yLive && !cfg.opaqueBubbleMode) {
             Text(
                 "Erişilebilirlik anahtarı kilitliyse buraya dokun: Uygulama Bilgisi → sağ üst ⋮ → Kısıtlanan ayarlara izin ver",
                 color = pal.textMuted,
@@ -1096,6 +1111,27 @@ private fun SystemTab(
                     .padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun DiagLine(diag: OverlayDiag, cfg: PatiConfig, pal: PatiPalette) {
+    val modeStr = if (cfg.opaqueBubbleMode) "Opak Pencere" else "Tek Katman"
+    val layerStr = if (!diag.running) "Kapalı" else "${diag.actualLayerType}"
+    val errStr = if (diag.lastError.isBlank()) "yok" else diag.lastError.take(48)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(pal.bgWindow)
+            .border(1.dp, pal.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(
+            "v1.0.4 · Katman: $layerStr · $modeStr · Opak: %${cfg.opacityPct} (v=${"%.2f".format(diag.viewAlpha)}, w=${"%.2f".format(diag.lpAlpha)}) · Geçirgen: ${if (diag.catNotTouchable) "E" else "H"} · Sınır: ${"%.2f".format(diag.maxObscuring)} · Hata: $errStr",
+            color = pal.textMuted,
+            fontSize = 10.sp
+        )
     }
 }
 

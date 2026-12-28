@@ -15,6 +15,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -67,6 +68,8 @@ class CatOverlayService : Service() {
     private lateinit var wm: WindowManager
     private var activeWm: WindowManager? = null
     private var usingA11yLayer = false
+    private var lastLayerError = ""
+    private var lastDiagSig = 0
     private val handler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()
     private var screenOn = true
@@ -149,23 +152,35 @@ class CatOverlayService : Service() {
         }
 
         fun syncHitbox(cfg: PatiConfig, force: Boolean = false) {
-            if (dragging && !force) return
+            val bubble = cfg.opaqueBubbleMode
+            if (!bubble && dragging && !force) return
             val now = SystemClock.elapsedRealtime()
-            if (!force && now - lastHitSyncMs < HITBOX_SYNC_MS) return
+            if (!bubble && !force && now - lastHitSyncMs < HITBOX_SYNC_MS) return
 
             val s = scalePx(cfg)
-            val wantW = (96f * s).toInt().coerceIn(84, max(120, screenW))
-            val wantH = (86f * s).toInt().coerceIn(76, max(110, screenH))
-            val wantX = (x - wantW * 0.5f - sceneLoc[0]).toInt()
-            val wantY = (y - wantH * 0.78f - sceneLoc[1]).toInt()
+            val wantW = if (bubble) (156f * s).toInt().coerceIn(130, max(180, screenW))
+            else (96f * s).toInt().coerceIn(84, max(120, screenW))
+            val wantH = if (bubble) (124f * s).toInt().coerceIn(110, max(160, screenH))
+            else (86f * s).toInt().coerceIn(76, max(110, screenH))
+            val anchorRatioY = if (bubble) 0.80f else 0.78f
+            val wantX = (x - wantW * 0.5f - (if (bubble) 0 else sceneLoc[0])).toInt()
+            val wantY = (y - wantH * anchorRatioY - (if (bubble) 0 else sceneLoc[1])).toInt()
+            val wantAlpha = if (bubble) cfg.opacityPct / 100f else 1f
+            if (hitView.alpha != wantAlpha) hitView.alpha = wantAlpha
 
-            if (!force && abs(wantX - lastHitX) < 10 && abs(wantY - lastHitY) < 10 &&
+            if (bubble) {
+                if (wantX == lastHitX && wantY == lastHitY && wantW == lastHitW && wantH == lastHitH) return
+            } else if (!force && abs(wantX - lastHitX) < 10 && abs(wantY - lastHitY) < 10 &&
                 wantW == lastHitW && wantH == lastHitH
             ) return
 
             lastHitSyncMs = now
             lastHitX = wantX; lastHitY = wantY; lastHitW = wantW; lastHitH = wantH
             hitLp.x = wantX; hitLp.y = wantY; hitLp.width = wantW; hitLp.height = wantH
+            hitLp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            hitLp.alpha = 1.0f
             try { activeWm?.updateViewLayout(hitView, hitLp) } catch (_: Throwable) {}
         }
 
@@ -201,18 +216,27 @@ class CatOverlayService : Service() {
         fun scalePx(): Float = resources.displayMetrics.density * 1.10f
 
         fun syncHitbox(cfg: PatiConfig, force: Boolean = false) {
-            if (sim.dragging && !force) return
+            val bubble = cfg.opaqueBubbleMode
+            if (!bubble && sim.dragging && !force) return
             val now = SystemClock.elapsedRealtime()
-            val wantTouchable = !cfg.lockProps
-            if (!force && wantTouchable == lastTouchable && now - lastHitSyncMs < HITBOX_SYNC_MS) return
+            // In opaqueBubbleMode, NEVER attach FLAG_NOT_TOUCHABLE so One UI cannot clamp opacity to 0.80.
+            val wantTouchable = bubble || !cfg.lockProps
+            if (!bubble && !force && wantTouchable == lastTouchable && now - lastHitSyncMs < HITBOX_SYNC_MS) return
 
             val s = scalePx()
-            val w = (54f * s).toInt().coerceIn(56, screenW)
-            val h = (56f * s).toInt().coerceIn(56, screenH)
-            val x = (sim.x - w * 0.5f - sceneLoc[0]).toInt()
-            val y = (sim.y - h * 0.85f - sceneLoc[1]).toInt()
+            val isLamp = sim.kind == PropKind.DESK_LAMP
+            val w = if (bubble) ((if (isLamp) 94f else 62f) * s).toInt().coerceIn(64, screenW)
+            else (54f * s).toInt().coerceIn(56, screenW)
+            val h = if (bubble) ((if (isLamp) 86f else 68f) * s).toInt().coerceIn(64, screenH)
+            else (56f * s).toInt().coerceIn(56, screenH)
+            val x = (sim.x - w * 0.5f - (if (bubble) 0 else sceneLoc[0])).toInt()
+            val y = (sim.y - h * 0.86f - (if (bubble) 0 else sceneLoc[1])).toInt()
+            val wantAlpha = if (bubble) cfg.opacityPct / 100f else 1f
+            if (hitView.alpha != wantAlpha) hitView.alpha = wantAlpha
 
-            if (!force && wantTouchable == lastTouchable &&
+            if (bubble) {
+                if (wantTouchable == lastTouchable && x == lastHitX && y == lastHitY && w == lastHitW && h == lastHitH) return
+            } else if (!force && wantTouchable == lastTouchable &&
                 abs(x - lastHitX) < 10 && abs(y - lastHitY) < 10 &&
                 w == lastHitW && h == lastHitH
             ) return
@@ -221,12 +245,16 @@ class CatOverlayService : Service() {
             lastHitX = x; lastHitY = y; lastHitW = w; lastHitH = h; lastTouchable = wantTouchable
             hitLp.x = x; hitLp.y = y; hitLp.width = w; hitLp.height = h
             hitLp.flags = if (wantTouchable) {
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
             } else {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
             }
+            hitLp.alpha = 1.0f
             try { activeWm?.updateViewLayout(hitView, hitLp) } catch (_: Throwable) {}
         }
     }
@@ -297,21 +325,24 @@ class CatOverlayService : Service() {
             syncOverlays(cfg)
         }
 
+        val activeSeason = resolvedSeason(cfg)
         val sv = sceneView
         if (sv != null) {
-            sv.getLocationOnScreen(sceneLoc)
+            val needScene = !cfg.opaqueBubbleMode || activeSeason != SeasonTheme.OFF
+            val wantVis = if (needScene) View.VISIBLE else View.GONE
+            if (sv.visibility != wantVis) sv.visibility = wantVis
+            if (needScene && !cfg.opaqueBubbleMode) sv.getLocationOnScreen(sceneLoc)
             val wantAlpha = cfg.opacityPct / 100f
             if (wantAlpha != lastSceneAlpha) {
                 lastSceneAlpha = wantAlpha
                 sv.alpha = wantAlpha
             }
         }
-
-        val activeSeason = resolvedSeason(cfg)
         var anyCatBusy = false
         for (cat in cats) {
             stepCat(cat, cfg, dt)
             cat.syncHitbox(cfg)
+            if (cfg.opaqueBubbleMode) cat.hitView.invalidate()
             if (cat.pose in listOf(
                     CatPose.WALK, CatPose.CHASE, CatPose.PANIC, CatPose.GRABBED,
                     CatPose.STRETCH, CatPose.JUMP, CatPose.FALL, CatPose.NIBBLE
@@ -335,6 +366,7 @@ class CatOverlayService : Service() {
                 pe.sim, dt, fy, 44f * d, screenW - 44f * d, cfg.propGravity, d
             )
             pe.syncHitbox(cfg)
+            if (cfg.opaqueBubbleMode) pe.hitView.invalidate()
             if (moved) anyPropActive = true
         }
 
@@ -346,7 +378,10 @@ class CatOverlayService : Service() {
             seasonTime += dt
         }
 
-        sv?.invalidate()
+        if (!cfg.opaqueBubbleMode || seasonOn) {
+            sv?.invalidate()
+        }
+        publishDiag(cfg)
 
         val delay = CatSimLogic.computeFrameDelayMs(
             screenOn = screenOn,
@@ -385,6 +420,29 @@ class CatOverlayService : Service() {
         useA11y -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         Build.VERSION.SDK_INT >= 26 -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+    }
+
+    private fun publishDiag(cfg: PatiConfig) {
+        val maxObs = if (Build.VERSION.SDK_INT >= 31) {
+            try { getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f }
+            catch (_: Throwable) { 0.8f }
+        } else 1f
+        val d = OverlayDiag(
+            running = running,
+            actualLayerType = sceneLp?.type ?: windowTypeFor(usingA11yLayer),
+            bubbleMode = cfg.opaqueBubbleMode,
+            catNotTouchable = !cfg.opaqueBubbleMode,
+            viewAlpha = if (cfg.opaqueBubbleMode) (cats.firstOrNull()?.hitView?.alpha ?: (cfg.opacityPct / 100f))
+            else (sceneView?.alpha ?: (cfg.opacityPct / 100f)),
+            lpAlpha = sceneLp?.alpha ?: 1f,
+            maxObscuring = maxObs,
+            lastError = lastLayerError
+        )
+        val sig = d.hashCode()
+        if (sig != lastDiagSig) {
+            lastDiagSig = sig
+            PatiStore.setDiag(d)
+        }
     }
 
     private fun safeRemove(targetWm: WindowManager?, view: View?) {
@@ -462,10 +520,12 @@ class CatOverlayService : Service() {
             sceneView = sv
             sceneLp = slp
             lastSceneAlpha = sv.alpha
+            lastLayerError = ""
             sv.post { sv.getLocationOnScreen(sceneLoc) }
             Log.i("PatiDesk.Overlay", "Scene added type=${slp.type} a11y=$usingA11yLayer")
         } catch (t: Throwable) {
-            Log.e("PatiDesk.Overlay", "Scene addView failed type=${slp.type} a11y=$usingA11yLayer: ${t.javaClass.simpleName}: ${t.message}")
+            lastLayerError = "${t.javaClass.simpleName}: ${t.message}"
+            Log.e("PatiDesk.Overlay", "Scene addView failed type=${slp.type} a11y=$usingA11yLayer: $lastLayerError")
             if (usingA11yLayer && hasStandardOverlayPerm()) {
                 usingA11yLayer = false
                 activeWm = wm
@@ -478,10 +538,12 @@ class CatOverlayService : Service() {
                     sv.post { sv.getLocationOnScreen(sceneLoc) }
                     Log.i("PatiDesk.Overlay", "Scene fallback added type=${slp.type}")
                 } catch (t2: Throwable) {
-                    Log.e("PatiDesk.Overlay", "Scene fallback failed: ${t2.javaClass.simpleName}: ${t2.message}")
+                    lastLayerError = "fallback ${t2.javaClass.simpleName}: ${t2.message}"
+                    Log.e("PatiDesk.Overlay", "Scene fallback failed: $lastLayerError")
                 }
             }
         }
+        publishDiag(PatiStore.config.value)
     }
 
     private fun makeOverlayLp(w: Int, h: Int, useA11y: Boolean, flags: Int, x: Int, y: Int): WindowManager.LayoutParams =
@@ -544,6 +606,7 @@ class CatOverlayService : Service() {
             c.syncHitbox(cfg, force = true)
         }
         Log.i("PatiDesk.Overlay", "rebind complete a11y=$activeUseA11y type=${windowTypeFor(activeUseA11y)} props=$okProps cats=$okCats")
+        publishDiag(cfg)
         try {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, buildNotification())
@@ -737,16 +800,23 @@ class CatOverlayService : Service() {
         cat.facing = if (idx == 1) 1 else -1
 
         val s = cat.scalePx(cfg)
-        val w = (96f * s).toInt().coerceIn(84, max(120, screenW))
-        val h = (86f * s).toInt().coerceIn(76, max(110, screenH))
+        val bubble = cfg.opaqueBubbleMode
+        val w = if (bubble) (156f * s).toInt().coerceIn(130, max(180, screenW))
+        else (96f * s).toInt().coerceIn(84, max(120, screenW))
+        val h = if (bubble) (124f * s).toInt().coerceIn(110, max(160, screenH))
+        else (86f * s).toInt().coerceIn(76, max(110, screenH))
 
-        // Transparent touch-only proxy view — ZERO drawing, ZERO jitter!
-        cat.hitView = View(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+        cat.hitView = CatWindowView(this, cat).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            alpha = if (bubble) cfg.opacityPct / 100f else 1f
+        }
         cat.hitLp = makeOverlayLp(
             w, h, usingA11yLayer,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            (cat.x - w * 0.5f - sceneLoc[0]).toInt(),
-            (cat.y - h * 0.78f - sceneLoc[1]).toInt()
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            (cat.x - w * 0.5f - (if (bubble) 0 else sceneLoc[0])).toInt(),
+            (cat.y - h * (if (bubble) 0.80f else 0.78f) - (if (bubble) 0 else sceneLoc[1])).toInt()
         )
 
         var downRawX = 0f; var downRawY = 0f
@@ -783,6 +853,8 @@ class CatOverlayService : Service() {
                         cat.grabTilt = (cat.grabTilt * 0.65f + (-moveDx * 1.15f).coerceIn(-20f, 20f) * 0.35f)
                         cat.x = (startX + dx).coerceIn(50f, screenW - 50f)
                         cat.y = (startY + dy).coerceIn(90f * d, screenH - 32f * d)
+                        val cur = PatiStore.config.value
+                        if (cur.opaqueBubbleMode) cat.syncHitbox(cur, force = true)
                         // Idempotent VSync request — NEVER cancels or starves frame rendering!
                         requestImmediateVsync()
                     }
@@ -852,15 +924,24 @@ class CatOverlayService : Service() {
         val py = ((saved?.second ?: (floorY() / screenH)) * screenH).coerceIn(100f * d, floorY())
         val pe = PropEntity(PropSimState(kind = kind, x = px, y = py))
         val s = pe.scalePx()
-        val w = (54f * s).toInt().coerceIn(56, screenW)
-        val h = (56f * s).toInt().coerceIn(56, screenH)
+        val bubble = cfg.opaqueBubbleMode
+        val isLamp = kind == PropKind.DESK_LAMP
+        val w = if (bubble) ((if (isLamp) 94f else 62f) * s).toInt().coerceIn(64, screenW)
+        else (54f * s).toInt().coerceIn(56, screenW)
+        val h = if (bubble) ((if (isLamp) 86f else 68f) * s).toInt().coerceIn(64, screenH)
+        else (56f * s).toInt().coerceIn(56, screenH)
 
-        pe.hitView = View(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+        pe.hitView = PropWindowView(this, pe).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            alpha = if (bubble) cfg.opacityPct / 100f else 1f
+        }
         pe.hitLp = makeOverlayLp(
             w, h, usingA11yLayer,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            (pe.sim.x - w * 0.5f - sceneLoc[0]).toInt(),
-            (pe.sim.y - h * 0.85f - sceneLoc[1]).toInt()
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            (pe.sim.x - w * 0.5f - (if (bubble) 0 else sceneLoc[0])).toInt(),
+            (pe.sim.y - h * 0.86f - (if (bubble) 0 else sceneLoc[1])).toInt()
         )
 
         var downRawX = 0f; var downRawY = 0f
@@ -896,6 +977,7 @@ class CatOverlayService : Service() {
                         }
                         pe.sim.x = (startX + dx).coerceIn(40f * d, screenW - 40f * d)
                         pe.sim.y = (startY + dy).coerceIn(90f * d, floorY())
+                        if (curCfg.opaqueBubbleMode) pe.syncHitbox(curCfg, force = true)
                         requestImmediateVsync()
                     }
                     true
@@ -1266,6 +1348,7 @@ class CatOverlayService : Service() {
     override fun onDestroy() {
         running = false
         PatiStore.setOverlayRunning(false)
+        PatiStore.setDiag(OverlayDiag())
         cancelLoops()
         try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         cats.forEach { c ->
@@ -1308,54 +1391,110 @@ class CatOverlayService : Service() {
                 }
             }
 
-            // 2) Shaded desktop props (rendered beneath cats)
-            for (pe in props.values) {
-                CatCanvasRenderer.drawProp(
-                    canvas, pe.sim.kind, pe.sim.x, pe.sim.y,
-                    pe.scalePx(), seasonTime + pe.sim.kind.ordinal, pe.sim.wobbleDeg, pe.sim.spinRad
-                )
-            }
+            // 2) Shaded desktop props (rendered beneath cats in single-layer mode only)
+            if (!cfg.opaqueBubbleMode) {
+                for (pe in props.values) {
+                    CatCanvasRenderer.drawProp(
+                        canvas, pe.sim.kind, pe.sim.x, pe.sim.y,
+                        pe.scalePx(), seasonTime + pe.sim.kind.ordinal, pe.sim.wobbleDeg, pe.sim.spinRad
+                    )
+                }
 
-            // 3) World-space paw prints glued solidly to screen floor
-            for (cat in cats) {
-                if (cat.worldPawTrail.isNotEmpty()) {
-                    CatCanvasRenderer.drawWorldPawTrail(canvas, cat.worldPawTrail, cat.scalePx(cfg))
+                // 3) World-space paw prints glued solidly to screen floor
+                for (cat in cats) {
+                    if (cat.worldPawTrail.isNotEmpty()) {
+                        CatCanvasRenderer.drawWorldPawTrail(canvas, cat.worldPawTrail, cat.scalePx(cfg))
+                    }
+                }
+
+                // 4) Plush VSync cats (sub-pixel coordinates, zero IPC tearing!)
+                for (cat in cats) {
+                    val profile = cfg.cats.getOrElse(cat.idx) { cfg.activeCat }
+                    CatCanvasRenderer.drawCat(
+                        canvas,
+                        cat.x,
+                        cat.y,
+                        CatDrawState(
+                            breed = profile.breed,
+                            accessory = profile.accessory,
+                            pose = cat.pose,
+                            facing = cat.facing,
+                            time = cat.animTime,
+                            animPhase = cat.animPhase,
+                            blink = cat.blinkVal,
+                            squashX = cat.squashX,
+                            squashY = cat.squashY,
+                            grabTiltDeg = cat.grabTilt,
+                            scale = cat.scalePx(cfg),
+                            isGrounded = cat.grounded,
+                            showCushion = cat.onCushion && cfg.showCushion,
+                            spotAlpha = cat.spotAlpha,
+                            spotThemeIdx = cat.idx,
+                            showDreamBubble = cfg.enableCozySpots,
+                            showShadow = cfg.showShadow,
+                            showName = cfg.showName,
+                            name = profile.name,
+                            particles = cat.particles
+                        )
+                    )
                 }
             }
 
-            // 4) Plush VSync cats (sub-pixel coordinates, zero IPC tearing!)
-            for (cat in cats) {
-                val profile = cfg.cats.getOrElse(cat.idx) { cfg.activeCat }
-                CatCanvasRenderer.drawCat(
-                    canvas,
-                    cat.x,
-                    cat.y,
-                    CatDrawState(
-                        breed = profile.breed,
-                        accessory = profile.accessory,
-                        pose = cat.pose,
-                        facing = cat.facing,
-                        time = cat.animTime,
-                        animPhase = cat.animPhase,
-                        blink = cat.blinkVal,
-                        squashX = cat.squashX,
-                        squashY = cat.squashY,
-                        grabTiltDeg = cat.grabTilt,
-                        scale = cat.scalePx(cfg),
-                        isGrounded = cat.grounded,
-                        showCushion = cat.onCushion && cfg.showCushion,
-                        spotAlpha = cat.spotAlpha,
-                        spotThemeIdx = cat.idx,
-                        showDreamBubble = cfg.enableCozySpots,
-                        showShadow = cfg.showShadow,
-                        showName = cfg.showName,
-                        name = profile.name,
-                        particles = cat.particles
-                    )
-                )
-            }
-
             canvas.restore()
+        }
+    }
+
+    /** Direct per-cat window with NO FLAG_NOT_TOUCHABLE — bypasses One UI 0.80 overlay cap. */
+    private inner class CatWindowView(ctx: Context, private val cat: CatEntity) : View(ctx) {
+        override fun onDraw(canvas: Canvas) {
+            val cfg = PatiStore.config.value
+            if (!cfg.opaqueBubbleMode) return
+            val profile = cfg.cats.getOrElse(cat.idx) { cfg.activeCat }
+            CatCanvasRenderer.drawCat(
+                canvas,
+                width * 0.5f,
+                height * 0.80f,
+                CatDrawState(
+                    breed = profile.breed,
+                    accessory = profile.accessory,
+                    pose = cat.pose,
+                    facing = cat.facing,
+                    time = cat.animTime,
+                    animPhase = cat.animPhase,
+                    blink = cat.blinkVal,
+                    squashX = cat.squashX,
+                    squashY = cat.squashY,
+                    grabTiltDeg = cat.grabTilt,
+                    scale = cat.scalePx(cfg),
+                    isGrounded = cat.grounded,
+                    showCushion = cat.onCushion && cfg.showCushion,
+                    spotAlpha = cat.spotAlpha,
+                    spotThemeIdx = cat.idx,
+                    showDreamBubble = cfg.enableCozySpots,
+                    showShadow = cfg.showShadow,
+                    showName = cfg.showName,
+                    name = profile.name,
+                    particles = cat.particles
+                )
+            )
+        }
+    }
+
+    /** Direct per-prop window with NO FLAG_NOT_TOUCHABLE — bypasses One UI 0.80 overlay cap. */
+    private inner class PropWindowView(ctx: Context, private val pe: PropEntity) : View(ctx) {
+        override fun onDraw(canvas: Canvas) {
+            val cfg = PatiStore.config.value
+            if (!cfg.opaqueBubbleMode) return
+            CatCanvasRenderer.drawProp(
+                canvas,
+                pe.sim.kind,
+                width * 0.5f,
+                height * 0.86f,
+                pe.scalePx(),
+                seasonTime + pe.sim.kind.ordinal,
+                pe.sim.wobbleDeg,
+                pe.sim.spinRad
+            )
         }
     }
 }
