@@ -246,13 +246,18 @@ object PatiStore {
             }
         }
 
+        val forceSolidV3 = !sp.getBoolean("solid_opacity_v3", false)
+        if (forceSolidV3) {
+            sp.edit().putBoolean("solid_opacity_v3", true).putInt("opacityPct", 100).apply()
+        }
+
         val c = PatiConfig(
             cats = cats,
             activeCatCount = sp.getInt("activeCatCount", 1),
             editingCatIdx = sp.getInt("editingCatIdx", 0),
             scalePct = sp.getInt("scalePct", 105),
             speedPct = sp.getInt("speedPct", 100),
-            opacityPct = sp.getInt("opacityPct", 100),
+            opacityPct = if (forceSolidV3) 100 else sp.getInt("opacityPct", 100),
             behaviorMode = BehaviorMode.entries.getOrElse(sp.getInt("behaviorMode", 0)) { BehaviorMode.AUTONOMOUS },
             catsPlayTogether = sp.getBoolean("catsPlayTogether", true),
             restRatioPct = sp.getInt("restRatioPct", 60),

@@ -1201,24 +1201,24 @@ object CatCanvasRenderer {
 
         drawSoftEllipse(c, ax, ay + 12.5f * s, w * 0.44f, 4.8f * s, argb(56, 12, 10, 20))
 
-        useShader(LinearGradient(ax, topY, ax, topY + h + 2.2f * s, withAlpha(sp.light, 245), withAlpha(sp.deep, 238), Shader.TileMode.CLAMP))
+        useShader(LinearGradient(ax, topY, ax, topY + h + 2.2f * s, withAlpha(sp.light, 255), withAlpha(sp.deep, 255), Shader.TileMode.CLAMP))
         tmpRect.set(ax - w * 0.5f, topY + 2.2f * s, ax + w * 0.5f, topY + h + 2.2f * s)
         c.drawRoundRect(tmpRect, 8.2f * s, 8.2f * s, fillP)
 
-        useShader(LinearGradient(ax, topY, ax, topY + h * 0.66f, argb(242, 255, 252, 248), withAlpha(sp.light, 145), Shader.TileMode.CLAMP))
+        useShader(LinearGradient(ax, topY, ax, topY + h * 0.66f, argb(255, 255, 252, 248), withAlpha(sp.light, 255), Shader.TileMode.CLAMP))
         tmpRect.set(ax - w * 0.45f, topY, ax + w * 0.45f, topY + h * 0.66f)
         c.drawRoundRect(tmpRect, 6.2f * s, 6.2f * s, fillP)
         fillP.shader = null
 
-        strokeP.color = withAlpha(sp.deep, 92)
+        strokeP.color = withAlpha(sp.deep, 118)
         strokeP.strokeWidth = 1.0f * s
         tmpRect.set(ax - w * 0.36f, topY + 3.2f * s, ax + w * 0.36f, topY + 11.2f * s)
         c.drawArc(tmpRect, 10f, 160f, false, strokeP)
 
-        strokeP.color = argb(135, 255, 252, 248)
+        strokeP.color = argb(180, 255, 252, 248)
         c.drawLine(ax - w * 0.34f, topY + 1.8f * s, ax + w * 0.34f, topY + 1.8f * s, strokeP)
 
-        fillP.color = withAlpha(sp.ribbon, 228)
+        fillP.color = withAlpha(sp.ribbon, 255)
         tmpRect.set(ax - w * 0.28f - 1.8f * s, topY + h * 0.50f - 1.6f * s, ax - w * 0.28f + 1.8f * s, topY + h * 0.50f + 1.6f * s)
         c.drawOval(tmpRect, fillP)
         tmpRect.set(ax + w * 0.28f - 1.8f * s, topY + h * 0.50f - 1.6f * s, ax + w * 0.28f + 1.8f * s, topY + h * 0.50f + 1.6f * s)
@@ -1227,7 +1227,7 @@ object CatCanvasRenderer {
 
     private fun drawCozySpotUnderlay(c: Canvas, ax: Float, ay: Float, s: Float, inp: CatDrawState) {
         val al = inp.spotAlpha.coerceIn(0f, 1f)
-        val a = (al * 238f).toInt()
+        val a = (al * 255f).toInt().coerceIn(0, 255)
         val sp = spotPalette(inp.spotThemeIdx)
 
         if (inp.pose == CatPose.SLEEP || inp.pose == CatPose.LOAF) {
@@ -1235,18 +1235,18 @@ object CatCanvasRenderer {
             tmpRect.set(ax - 35f * s, ay - 8.5f * s, ax + 35f * s, ay + 3.5f * s)
             c.drawRoundRect(tmpRect, 6f * s, 6f * s, fillP)
             fillP.shader = null
-            strokeP.color = argb((al * 120).toInt(), 255, 252, 248)
+            strokeP.color = argb((al * 150).toInt(), 255, 252, 248)
             strokeP.strokeWidth = 1.1f * s
             c.drawLine(ax - 24f * s, ay - 6.8f * s, ax + 24f * s, ay - 6.8f * s, strokeP)
-            fillP.color = withAlpha(sp.ribbon, (al * 225).toInt())
+            fillP.color = withAlpha(sp.ribbon, a)
             tmpRect.set(ax - 37f * s, ay - 5.5f * s, ax - 21f * s, ay + 3.0f * s)
             c.drawRoundRect(tmpRect, 3.5f * s, 3.5f * s, fillP)
         } else {
-            useShader(LinearGradient(ax - 32f * s, ay - 4.5f * s, ax + 32f * s, ay + 3.5f * s, withAlpha(sp.light, (al * 195).toInt()), withAlpha(sp.mid, (al * 195).toInt()), Shader.TileMode.CLAMP))
+            useShader(LinearGradient(ax - 32f * s, ay - 4.5f * s, ax + 32f * s, ay + 3.5f * s, withAlpha(sp.light, a), withAlpha(sp.mid, a), Shader.TileMode.CLAMP))
             tmpRect.set(ax - 32f * s, ay - 4.5f * s, ax + 32f * s, ay + 3.5f * s)
             c.drawOval(tmpRect, fillP)
             fillP.shader = null
-            strokeP.color = argb((al * 115).toInt(), 255, 255, 255)
+            strokeP.color = argb((al * 150).toInt(), 255, 255, 255)
             strokeP.strokeWidth = 0.9f * s
             tmpRect.set(ax - 25f * s, ay - 3.0f * s, ax + 25f * s, ay + 2.0f * s)
             c.drawOval(tmpRect, strokeP)
@@ -1312,7 +1312,7 @@ object CatCanvasRenderer {
         val bob = sin(time * 2.2f) * 2.2f * s
         val bx = ax + facing * 30f * s
         val by = ay - 46f * s + bob
-        val a = (alpha * 208f).toInt().coerceIn(0, 255)
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
         val sp = spotPalette(themeIdx)
 
         fillP.shader = null

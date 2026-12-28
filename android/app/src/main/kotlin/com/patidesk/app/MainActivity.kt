@@ -638,8 +638,17 @@ private fun CatsTab(ctx: Context, cfg: PatiConfig, pal: PatiPalette, time: Float
         SliderRow("Hareket Hızı", "%.1f×".format(cfg.speedMultiplier()), cfg.speedPct.toFloat(), 50f..200f, pal) { v ->
             PatiStore.update(ctx) { it.copy(speedPct = v.roundToInt()) }
         }
-        SliderRow("Görünürlük", "%${cfg.opacityPct}", cfg.opacityPct.toFloat(), 55f..100f, pal) { v ->
-            PatiStore.update(ctx) { it.copy(opacityPct = v.roundToInt()) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(modifier = Modifier.weight(1f)) {
+                SliderRow("Görünürlük (%100 = Tam Net)", "%${cfg.opacityPct}", cfg.opacityPct.toFloat(), 55f..100f, pal) { v ->
+                    PatiStore.update(ctx) { it.copy(opacityPct = v.roundToInt()) }
+                }
+            }
+            if (cfg.opacityPct < 100) {
+                SmallPillButton("%100", pal.accent, pal.accentText) {
+                    PatiStore.update(ctx) { it.copy(opacityPct = 100) }
+                }
+            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ToggleTile("İsim Etiketi", cfg.showName, pal, Modifier.weight(1f)) { v ->
