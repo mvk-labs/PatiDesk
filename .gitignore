@@ -18,6 +18,8 @@ android/local.properties
 *.pdb
 *.jks
 *.keystore
+signing/
+keystore.properties
 
 # Logs & OS junk
 *.log
